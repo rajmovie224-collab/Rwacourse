@@ -123,6 +123,11 @@ def _format_endpoint(server: dict, ep_key: str, **kwargs) -> str:
 def _build_server_headers(server: dict) -> dict:
     h = dict(server.get("headers") or {})
     h.setdefault("User-Agent", random.choice(_UA_POOL))
+    h.setdefault("Accept", "*/*")
+    h.setdefault("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8")
+    h.setdefault("Sec-Fetch-Mode", "cors")
+    h.setdefault("Sec-Fetch-Site", "cross-site")
+    h.setdefault("Sec-Fetch-Dest", "empty")
     cookies = server.get("cookies") or {}
     if isinstance(cookies, dict) and cookies:
         h["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
@@ -139,7 +144,11 @@ def _pick_proxy(server: dict, st: dict):
     if not st.get("use_cf_worker"):
         return None
     disabled = set(st.get("disabled_workers") or [])
-    pool = [u.strip().rstrip("/") for u in (st.get("cf_worker_urls") or []) if u.strip() and u.strip().rstrip("/") not in disabled]
+    pool = [
+        u.strip().rstrip("/")
+        for u in (st.get("cf_worker_urls") or [])
+        if u.strip() and u.strip().rstrip("/") not in disabled
+    ]
     if not pool:
         return None
     w = pool[_WORKER_IDX % len(pool)]
@@ -175,7 +184,10 @@ async def polite_server_get(server: dict, url: str, status_cb=None, stop_check=N
                 req_url = proxy_url if proxy_url else url
                 req_params = {"url": url} if proxy_url else None
                 send_headers = (
-                    {"User-Agent": target_headers.get("User-Agent", _UA_POOL[0]), "X-Target-Headers": json.dumps(target_headers)}
+                    {
+                        "User-Agent": target_headers.get("User-Agent", _UA_POOL[0]),
+                        "X-Target-Headers": json.dumps(target_headers),
+                    }
                     if proxy_url
                     else target_headers
                 )
@@ -193,13 +205,32 @@ async def polite_server_get(server: dict, url: str, status_cb=None, stop_check=N
                                 return None
 
                         if resp.status in (403, 429, 500, 502, 503, 504):
+                            err_body = (await resp.text())[:300]
+                            is_json_err = err_body.lstrip().startswith("{")
+
+                            await log_error(
+                                "PROXY" if proxy_url else "API",
+                                f"HTTP {resp.status} on {slug}",
+                                f"{url} | BODY: {err_body}",
+                                slug,
+                            )
+
+                            # Agar play.php ne JSON 403 diya (locked/unowned lesson), toh Circuit Breaker mat trigger karo
+                            if resp.status == 403 and is_json_err:
+                                return None
+
                             _CONSECUTIVE_BLOCKS += 1
-                            await log_error("PROXY" if proxy_url else "API", f"HTTP {resp.status} on {slug}", url, slug)
                             if _CONSECUTIVE_BLOCKS >= CIRCUIT_BREAKER_THRESHOLD:
                                 _CIRCUIT_OPEN_UNTIL = time.time() + CIRCUIT_BREAKER_COOLDOWN_SEC
                                 _CONSECUTIVE_BLOCKS = 0
-                                await log_error("PROXY", f"Circuit Breaker triggered ({CIRCUIT_BREAKER_COOLDOWN_SEC}s sleep)", url, slug)
+                                await log_error(
+                                    "PROXY" if proxy_url else "API",
+                                    f"Circuit Breaker triggered ({CIRCUIT_BREAKER_COOLDOWN_SEC}s sleep)",
+                                    f"{url} | BODY: {err_body}",
+                                    slug,
+                                )
                                 return None
+
                             if attempt < len(RETRY_BACKOFF):
                                 cool = RETRY_BACKOFF[attempt] + random.uniform(1, 3)
                                 if status_cb:
@@ -243,13 +274,28 @@ async def fetch_server_batches(server_slug: str) -> list:
     ]
 
 
-async def fetch_server_paginated(server: dict, ep_key: str, course_id: str, subject_id: str = "", chapter_id: str = "", status_cb=None, stop_check=None) -> list:
+async def fetch_server_paginated(
+    server: dict,
+    ep_key: str,
+    course_id: str,
+    subject_id: str = "",
+    chapter_id: str = "",
+    status_cb=None,
+    stop_check=None,
+) -> list:
     paths = server.get("response_paths") or DEFAULT_RWA_SERVER["response_paths"]
     items, cursor, seen = [], None, set()
     while True:
         if stop_check and stop_check():
             break
-        url = _format_endpoint(server, ep_key, course_id=course_id, subject_id=subject_id, chapter_id=chapter_id, cursor=cursor or "")
+        url = _format_endpoint(
+            server,
+            ep_key,
+            course_id=course_id,
+            subject_id=subject_id,
+            chapter_id=chapter_id,
+            cursor=cursor or "",
+        )
         res = await polite_server_get(server, url, status_cb=status_cb, stop_check=stop_check)
         if not res:
             break
@@ -295,9 +341,20 @@ async def test_server_connection(server: dict) -> dict:
     t0 = time.monotonic()
     url = _format_endpoint(server, "batches")
     headers = _build_server_headers(server)
+    st = await get_settings()
+    proxy_url = _pick_proxy(server, st)
+
+    req_url = proxy_url if proxy_url else url
+    req_params = {"url": url} if proxy_url else None
+    send_headers = (
+        {"User-Agent": headers.get("User-Agent", _UA_POOL[0]), "X-Target-Headers": json.dumps(headers)}
+        if proxy_url
+        else headers
+    )
+
     try:
         async with aiohttp.ClientSession() as sess:
-            async with sess.get(url, headers=headers, timeout=20) as resp:
+            async with sess.get(req_url, params=req_params, headers=send_headers, timeout=20) as resp:
                 ms = int((time.monotonic() - t0) * 1000)
                 text = await resp.text()
                 sample_count = 0
@@ -310,9 +367,17 @@ async def test_server_connection(server: dict) -> dict:
                         sample_count = len(lst) if isinstance(lst, list) else 0
                     except Exception:
                         ok = False
-                return {"ok": ok, "http_status": resp.status, "latency_ms": ms, "batches_detected": sample_count, "tested_url": url, "preview": text[:280]}
+                return {
+                    "ok": ok,
+                    "via": proxy_url or "Direct",
+                    "http_status": resp.status,
+                    "latency_ms": ms,
+                    "batches_detected": sample_count,
+                    "tested_url": url,
+                    "preview": text[:280],
+                }
     except Exception as e:
-        return {"ok": False, "http_status": 0, "latency_ms": 0, "error": str(e), "tested_url": url}
+        return {"ok": False, "via": proxy_url or "Direct", "http_status": 0, "latency_ms": 0, "error": str(e), "tested_url": url}
 
 
 async def test_all_proxies() -> list:
@@ -352,8 +417,21 @@ async def audit_course_links(server_slug: str, tree: dict) -> dict:
                         try:
                             async with sess.head(u, timeout=10, allow_redirects=True) as r:
                                 if r.status >= 400:
-                                    broken.append({"lesson_id": l.get("id"), "title": l.get("title"), "type": kind, "status": r.status, "url": u})
+                                    broken.append({
+                                        "lesson_id": l.get("id"),
+                                        "title": l.get("title"),
+                                        "type": kind,
+                                        "status": r.status,
+                                        "url": u,
+                                    })
                         except Exception as e:
-                            broken.append({"lesson_id": l.get("id"), "title": l.get("title"), "type": kind, "status": 0, "url": u, "error": str(e)})
+                            broken.append({
+                                "lesson_id": l.get("id"),
+                                "title": l.get("title"),
+                                "type": kind,
+                                "status": 0,
+                                "url": u,
+                                "error": str(e),
+                            })
                         await asyncio.sleep(0.12)
     return {"checked": checked, "broken_count": len(broken), "broken": broken}
