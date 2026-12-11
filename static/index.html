@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RWA Hybrid Pro Control Center</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+</head>
+<body>
+
+<!-- LOGIN SCREEN -->
+<div id="loginScreen" class="login-screen">
+  <div class="login-card">
+    <h2>⚡ Hybrid Pro Panel</h2>
+    <p>Admin ya Staff credentials daalo (ya Bot mein <code>/panel</code> se 1-click login karo).</p>
+    <input id="loginUser" value="admin" placeholder="Username">
+    <input id="loginPass" type="password" placeholder="Admin PIN / Password">
+    <button class="btn" style="width:100%;justify-content:center" onclick="doLogin()">🔐 Unlock Control Panel</button>
+    <div id="loginErr" style="color:#f87171;font-size:12px;margin-top:10px"></div>
+  </div>
+</div>
+
+<!-- MAIN FOLDER-BASED ADMIN SHELL -->
+<div id="appShell" class="app-shell">
+  <aside id="sidebar" class="sidebar">
+    <div class="brand">
+      <span>⚡ HYBRID PRO v3</span>
+      <button class="btn btn-sm btn-ghost mobile-menu-btn" onclick="toggleSidebar()">✕</button>
+    </div>
+
+    <button class="folder-btn active" onclick="openFolder('dashboard', this)">📊 Dashboard & Health</button>
+    <button class="folder-btn" onclick="openFolder('servers', this)">🌐 Multi-Server Manager</button>
+    <button class="folder-btn" onclick="openFolder('courses', this)">📚 Courses & Force Scan</button>
+    <button class="folder-btn" onclick="openFolder('mirror', this)">🎬 Course Mirror</button>
+    <button class="folder-btn" onclick="openFolder('daily', this)">⏰ Daily Auto-Scanner</button>
+    <button class="folder-btn" onclick="openFolder('termux', this)">📱 Termux Workers & Queue</button>
+    <button class="folder-btn" onclick="openFolder('channels', this)">📢 Channels & Multi-Bot</button>
+    <button class="folder-btn" onclick="openFolder('vault', this)">🛠️ Vault, Combo & Staff</button>
+    <button class="folder-btn" onclick="openFolder('errors', this)">🚨 A-to-Z Error Logs</button>
+
+    <div style="margin-top:18px;padding-top:12px;border-top:1px solid var(--border)">
+      <div id="userBadge" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
+      <button class="btn btn-sm btn-red" style="width:100%;justify-content:center" onclick="doLogout()">Logout</button>
+    </div>
+  </aside>
+
+  <main class="main-wrap">
+    <div class="topbar">
+      <div style="display:flex;align-items:center;gap:10px">
+        <button class="mobile-menu-btn" onclick="toggleSidebar()">☰ Folders</button>
+        <h2 id="folderTitle" style="font-size:18px">📊 Dashboard & Control Panel Health</h2>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <select id="globalServerSelect" style="width:auto;margin:0;min-width:170px" onchange="onServerChanged()"></select>
+        <button class="btn btn-sm btn-ghost" onclick="refreshCurrentFolder()">🔄 Refresh</button>
+      </div>
+    </div>
+
+    <!-- ==================== FOLDER 1: DASHBOARD ==================== -->
+    <section id="folder-dashboard" class="folder-view active">
+      <div class="grid-4" id="dashStatsGrid"></div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>🗄️ MongoDB Storage & Overflow Meter</h3>
+          <div id="mongoMeterBox"></div>
+        </div>
+        <div class="card">
+          <h3>⚡ Active Scanner Status <button class="btn btn-sm btn-red" onclick="stopActiveScan()">🛑 Stop Scan</button></h3>
+          <div id="scanStatusBox"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>📰 Aaj Kya Naya Aaya (Daily Diff Feed)</h3>
+          <div id="diffFeedBox" style="max-height:240px;overflow-y:auto"></div>
+        </div>
+        <div class="card">
+          <h3>📡 Live Render Console</h3>
+          <div id="liveConsoleBox" class="console-box">Waiting for logs...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 2: MULTI-SERVER MANAGER ==================== -->
+    <section id="folder-servers" class="folder-view">
+      <div class="card">
+        <h3>
+          🌐 Configured Servers (Isolated Data per Server)
+          <div class="btn-row" style="margin:0">
+            <a class="btn btn-sm btn-purple" href="/api/servers/template" target="_blank">⬇️ Download JSON Format</a>
+            <label class="btn btn-sm btn-green" style="cursor:pointer;margin:0">
+              ⬆️ Upload Server JSON
+              <input type="file" id="serverJsonFile" accept=".json" style="display:none" onchange="uploadServerJson(this)">
+            </label>
+            <button class="btn btn-sm" onclick="resetServerForm()">➕ New Server</button>
+          </div>
+        </h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Name / Slug</th><th>Base URL</th><th>Adapter</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody id="serversTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>⚙️ Add / Edit Server Details (Endpoints, Headers, Cookies & Additional Details)</h3>
+        <div class="grid-2">
+          <div>
+            <label style="font-size:12px;color:var(--muted)">Server Name (Display Name)</label>
+            <input id="srvName" placeholder="e.g., RWA StudyBee Pro">
+            <label style="font-size:12px;color:var(--muted)">Unique Slug (Database & Folder ID)</label>
+            <input id="srvSlug" placeholder="e.g., rwa_main">
+            <label style="font-size:12px;color:var(--muted)">Base URL</label>
+            <input id="srvBaseUrl" placeholder="https://rwa.studybeepro.site">
+            <label style="font-size:12px;color:var(--muted)">Default Quality & Optional Proxy Override</label>
+            <div style="display:flex;gap:8px">
+              <select id="srvQuality"><option value="best">Auto Best</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option></select>
+              <input id="srvProxyOverride" placeholder="Optional CF Worker URL">
+            </div>
+            <label style="font-size:12px;color:var(--muted)">Endpoints JSON ({base_url}, {course_id}, {subject_id}, {chapter_id}, {lesson_id})</label>
+            <textarea id="srvEndpoints"></textarea>
+          </div>
+          <div>
+            <label style="font-size:12px;color:var(--muted)">Headers JSON (Origin, Referer, Authorization, etc.)</label>
+            <textarea id="srvHeaders"></textarea>
+            <label style="font-size:12px;color:var(--muted)">Cookies JSON (Key-Value)</label>
+            <textarea id="srvCookies"></textarea>
+            <label style="font-size:12px;color:var(--muted)">JSON Response Paths (batches_list, items_list, video_url, pdfs_list...)</label>
+            <textarea id="srvPaths"></textarea>
+            <label style="font-size:12px;color:var(--muted)">Additional Details / Extra Links / Notes (JSON)</label>
+            <textarea id="srvExtra"></textarea>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-green" onclick="saveServerForm()">💾 Save Server</button>
+          <button class="btn btn-amber" onclick="testCurrentServerForm()">🧪 Test Connection</button>
+        </div>
+        <div id="serverTestOutput" class="console-box" style="display:none;margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h3>🛡️ Global Cloudflare Proxy Pool & Health Tester <button class="btn btn-sm btn-amber" onclick="testProxies()">🧪 Test All Proxies</button></h3>
+        <textarea id="cfWorkerUrlsBox" placeholder="Comma-separated Cloudflare Worker URLs..."></textarea>
+        <div class="btn-row">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" id="useCfToggle" style="width:auto;margin:0"> Enable CF Proxy Pool</label>
+          <button class="btn btn-sm" onclick="saveProxySettings()">💾 Save Proxy Pool</button>
+        </div>
+        <div id="proxyHealthResults"></div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 3: COURSES & FORCE SCAN ==================== -->
+    <section id="folder-courses" class="folder-view">
+      <div class="card">
+        <h3>
+          📚 All Courses Explorer & Multi-Select Force Scan
+          <div class="btn-row" style="margin:0">
+            <button class="btn btn-sm btn-green" onclick="syncActiveServer()">🔄 Sync Server Batches</button>
+            <select id="courseFilterMode" style="width:auto;margin:0" onchange="renderCoursesTable()">
+              <option value="all">All Courses</option>
+              <option value="scanned">✅ Scanned Only</option>
+              <option value="pending">⬜ Not Scanned</option>
+              <option value="live">🔴 Live Only</option>
+              <option value="recorded">📼 Recorded Only</option>
+              <option value="daily">⏰ Daily Auto-Scan</option>
+            </select>
+            <input id="courseSearchInput" placeholder="Search course or ID..." style="width:190px;margin:0" oninput="renderCoursesTable()">
+          </div>
+        </h3>
+
+        <!-- Bulk Action Bar -->
+        <div class="btn-row" style="background:var(--card);padding:10px;border-radius:10px;border:1px solid var(--border)">
+          <span id="selectedCountBadge" class="badge b-blue">0 Selected</span>
+          <button class="btn btn-sm btn-ghost" onclick="selectFirstN(10)">Select 10</button>
+          <button class="btn btn-sm btn-ghost" onclick="selectFirstN(25)">Select 25</button>
+          <button class="btn btn-sm btn-ghost" onclick="selectFirstN(50)">Select 50</button>
+          <button class="btn btn-sm btn-ghost" onclick="clearCourseSelection()">Clear</button>
+          <button class="btn btn-sm" onclick="bulkAction('force_scan')">🚀 Force Scan Selected</button>
+          <button class="btn btn-sm btn-green" onclick="bulkAction('daily_on')">⏰ Add Daily</button>
+          <button class="btn btn-sm btn-ghost" onclick="bulkAction('daily_off')">Remove Daily</button>
+          <button class="btn btn-sm btn-amber" onclick="bulkAction('mark_recorded')">📼 Recorded</button>
+          <button class="btn btn-sm btn-red" onclick="bulkAction('mark_live')">🔴 Live</button>
+          <select id="bulkQuality" style="width:auto;margin:0"><option value="best">Best</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option></select>
+          <button class="btn btn-sm btn-purple" onclick="bulkAction('queue_termux')">📱 Queue Termux</button>
+          <button class="btn btn-sm btn-ghost" onclick="downloadBulkTxtZip()">📦 Bulk TXT ZIP</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th><input type="checkbox" style="width:auto;margin:0" onclick="toggleSelectAllVisible(this)"></th>
+                <th>ID</th>
+                <th>Batch Title</th>
+                <th>Status</th>
+                <th>Priority</th>
+                <th>Part 1 (Links)</th>
+                <th>Part 2 (Uploaded)</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="coursesTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 4: COURSE MIRROR ==================== -->
+    <section id="folder-mirror" class="folder-view">
+      <div id="mirrorCatalogCard" class="card">
+        <h3>🎬 Course Mirror (Website View) <input id="mirrorSearch" placeholder="Filter courses..." style="width:220px;margin:0" oninput="renderMirrorCatalog()"></h3>
+        <div id="mirrorGrid" class="mirror-grid"></div>
+      </div>
+
+      <div id="mirrorDetailCard" class="card" style="display:none">
+        <div id="mirrorDetailHeader"></div>
+        <div id="mirrorTreeBody" style="margin-top:14px"></div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 5: DAILY AUTO-SCANNER ==================== -->
+    <section id="folder-daily" class="folder-view">
+      <div class="card">
+        <h3>⏰ Daily Auto-Scanner Schedule & Rules <button class="btn btn-sm btn-green" onclick="runDailyNow()">▶️ Run Daily Scan Now</button></h3>
+        <div class="grid-2">
+          <div>
+            <label style="font-size:12px;color:var(--muted)">Enable Daily Auto-Scan</label>
+            <select id="dailyEnabledSel"><option value="true">Enabled (ON)</option><option value="false">Disabled (OFF)</option></select>
+            <label style="font-size:12px;color:var(--muted)">Schedule Time (Hour 0-23 : Minute 0-59)</label>
+            <div style="display:flex;gap:8px">
+              <input id="dailyHour" type="number" min="0" max="23" placeholder="Hour (e.g. 2)">
+              <input id="dailyMin" type="number" min="0" max="59" placeholder="Min (e.g. 0)">
+            </div>
+          </div>
+          <div>
+            <label style="font-size:12px;color:var(--muted)">Auto-Mark Recorded After (Inactive Days)</label>
+            <input id="recordedDays" type="number" min="5" max="180" value="25">
+            <label style="font-size:12px;color:var(--muted)">API Request Delay Multiplier (1.0 = Safe 1.5s, 2.0 = Extra Safe 3s)</label>
+            <input id="delayMult" type="number" step="0.5" min="0.5" max="5" value="1.0">
+          </div>
+        </div>
+        <button class="btn" onclick="saveDailySettings()">💾 Save Daily Schedule</button>
+      </div>
+      <div class="card">
+        <h3>⭐ Priority-Sorted Daily Scan Queue (P1 runs first)</h3>
+        <div id="dailyQueueList"></div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 6: TERMUX WORKERS & QUEUE ==================== -->
+    <section id="folder-termux" class="folder-view">
+      <div class="card">
+        <h3>📱 Live Termux Workers (Heartbeat, Battery, Storage & Remote Commands)</h3>
+        <div id="workersGrid" class="grid-2"></div>
+      </div>
+      <div class="card">
+        <h3>📋 Termux Upload Queue (Offline Auto-Pickup & Live Controls)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Job ID</th><th>Course</th><th>Type / Quality</th><th>Status</th><th>Progress</th><th>Live Controls</th></tr></thead>
+            <tbody id="jobsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 7: CHANNELS & MULTI-BOT ==================== -->
+    <section id="folder-channels" class="folder-view">
+      <div class="card">
+        <h3>📢 Dual-Channel Default Config & Student Announcement Channel</h3>
+        <div class="grid-2">
+          <div>
+            <label style="font-size:12px;color:var(--muted)">Default Media Channel ID (Video + PDF)</label>
+            <input id="defMediaCh" placeholder="-100xxxxxxxxxx">
+            <label style="font-size:12px;color:var(--muted)">Default Thumbnail Channel ID</label>
+            <input id="defThumbCh" placeholder="-100xxxxxxxxxx">
+            <label style="font-size:12px;color:var(--muted)">Student Update / Announcement Channel ID (Optional)</label>
+            <input id="announceCh" placeholder="-100xxxxxxxxxx">
+          </div>
+          <div>
+            <label style="font-size:12px;color:var(--muted)">Multi-Bot Upload Pool Tokens (One per line — Zero FloodWait)</label>
+            <textarea id="botPoolBox" placeholder="123456:ABC...&#10;987654:XYZ..."></textarea>
+            <label style="font-size:12px;color:var(--muted)">Global Default Quality & Numbering Mode</label>
+            <div style="display:flex;gap:8px">
+              <select id="globalQuality"><option value="best">Best</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option></select>
+              <select id="globalNumbering"><option value="course">Continuous Course</option><option value="subject">Reset Per Subject</option><option value="chapter">Reset Per Topic</option></select>
+            </div>
+          </div>
+        </div>
+        <label style="font-size:12px;color:var(--muted)">Custom Caption Template ({batch_name}, {subject_name}, {chapter_name}, {class_no}, {title}, {size}, {extra_meta}, {file_type})</label>
+        <textarea id="captionTplBox"></textarea>
+        <button class="btn btn-green" onclick="saveChannelBotSettings()">💾 Save Channels, Bot Pool & Caption</button>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 8: VAULT, COMBO & STAFF ==================== -->
+    <section id="folder-vault" class="folder-view">
+      <div class="grid-2">
+        <div class="card">
+          <h3>🗄️ Dual-Vault Backup & Direct Portal API</h3>
+          <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
+            Part 1 (Scanned Original Links) aur Part 2 (Telegram Channel File IDs) ka full ZIP download karo, ya apni Web Portal ko direct connect karo:
+          </p>
+          <div class="console-box" style="margin-bottom:10px" id="portalApiEndpoints"></div>
+          <button class="btn btn-purple" onclick="downloadVaultZip()">💾 Download Dual-Vault ZIP</button>
+        </div>
+
+        <div class="card">
+          <h3>👥 Role-Based Staff Login Manager</h3>
+          <div style="display:flex;gap:8px">
+            <input id="staffUser" placeholder="Username">
+            <input id="staffPass" placeholder="Password/PIN">
+            <select id="staffRole" style="width:auto"><option value="operator">Operator</option><option value="viewer">Viewer</option><option value="superadmin">Superadmin</option></select>
+          </div>
+          <button class="btn btn-sm btn-green" onclick="addStaffUser()">➕ Add Staff</button>
+          <div id="staffListBox" style="margin-top:10px"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>🧩 Custom Combo Batch / Merged TXT Builder</h3>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:8px">JSON format mein items add karo: <code>[{"server_slug":"rwa_main","course_id":"1837","subject_id":"3463328"}]</code> (subject_id blank chhodo toh poora course merge hoga)</p>
+        <input id="comboName" placeholder="Combo Batch Name (e.g., Railway + SSC Maths Special)">
+        <textarea id="comboItemsJson">[{"server_slug":"rwa_main","course_id":"1837","subject_id":""}]</textarea>
+        <div class="btn-row">
+          <button class="btn btn-sm" onclick="downloadComboTxt()">📄 Generate & Download Merged TXT</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== FOLDER 9: A-TO-Z ERROR LOGS ==================== -->
+    <section id="folder-errors" class="folder-view">
+      <div class="card">
+        <h3>
+          🚨 A-to-Z Copyable Error Logs
+          <div class="btn-row" style="margin:0">
+            <select id="errSourceFilter" style="width:auto;margin:0" onchange="loadErrorLogs()">
+              <option value="ALL">All Sources</option>
+              <option value="API">API</option>
+              <option value="PROXY">PROXY</option>
+              <option value="SCANNER">SCANNER</option>
+              <option value="BOT">BOT</option>
+              <option value="TERMUX">TERMUX</option>
+              <option value="WEB">WEB</option>
+            </select>
+            <button class="btn btn-sm btn-purple" onclick="copyAllErrors()">📋 Copy All Logs</button>
+            <button class="btn btn-sm btn-red" onclick="clearAllErrors()">🗑️ Clear All</button>
+          </div>
+        </h3>
+        <div id="errorLogsBox"></div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<!-- HLS VIDEO PLAYER MODAL -->
+<div id="playerModal" class="modal-bg" onclick="if(event.target===this) closePlayer()">
+  <div class="modal-box">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 id="playerTitle" style="font-size:15px;color:var(--accent)">Video Preview</h3>
+      <button class="btn btn-sm btn-red" onclick="closePlayer()">✕ Close</button>
+    </div>
+    <video id="hlsPlayer" controls playsinline></video>
+    <div class="btn-row" style="margin-top:8px">
+      <span style="font-size:12px;color:var(--muted)">Quality:</span>
+      <select id="hlsQualitySel" style="width:auto;margin:0" onchange="changeHlsQuality(this.value)"><option value="-1">Auto</option></select>
+      <span style="font-size:12px;color:var(--muted)">Speed:</span>
+      <select id="hlsSpeedSel" style="width:auto;margin:0" onchange="document.getElementById('hlsPlayer').playbackRate=parseFloat(this.value)">
+        <option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="1.75">1.75x</option><option value="2">2x</option>
+      </select>
+      <button class="btn btn-sm btn-ghost" onclick="copyText(currentStreamUrl)">📋 Copy M3U8 URL</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
