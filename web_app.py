@@ -9,61 +9,27 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 from db import (
-    get_settings,
-    update_setting,
-    add_saved_channel_pair,
-    list_servers,
-    get_server,
-    upsert_server,
-    delete_server,
-    get_scanned_course,
-    list_scanned_courses,
-    update_course_meta,
-    set_subject_topic_mapping,
-    toggle_granular_skip,
-    get_uploaded_lesson_map,
-    set_course_channels,
-    enqueue_termux_job,
-    list_termux_jobs,
-    update_job_control,
-    list_workers,
-    send_worker_command,
-    get_error_logs,
-    clear_error_logs,
-    get_recent_diffs,
-    verify_staff_login,
-    create_staff_user,
-    list_staff_users,
-    delete_staff_user,
-    create_magic_token,
-    verify_magic_token,
-    save_combo_batch,
-    list_combo_batches,
-    get_full_dashboard_stats,
-    log_error,
+    get_settings, update_setting, list_servers, get_server, upsert_server, delete_server,
+    get_scanned_course, list_scanned_courses, update_course_meta, edit_mirror_node,
+    set_subject_topic_mapping, toggle_granular_skip, get_uploaded_lesson_map,
+    set_course_channels, enqueue_termux_job, list_termux_jobs, update_job_control,
+    list_workers, send_worker_command, get_error_logs, clear_error_logs, get_recent_diffs,
+    verify_staff_login, create_staff_user, list_staff_users, delete_staff_user,
+    create_magic_token, verify_magic_token, get_full_dashboard_stats,
+    import_legacy_mongo_data, log_error,
 )
 from server_engine import (
-    build_server_template_json,
-    normalize_uploaded_server_json,
-    test_server_connection,
-    test_all_proxies,
-    audit_course_links,
+    build_server_template_json, normalize_uploaded_server_json,
+    test_server_connection, test_all_proxies, audit_course_links,
 )
 from exporters import (
-    safe_filename,
-    build_m3u_playlist,
-    build_offline_html,
-    build_combo_txt,
-    export_bulk_txt_zip,
-    export_dual_vault_zip,
+    safe_filename, build_tree_and_flat_txt, build_m3u_playlist,
+    build_offline_html, build_combo_txt, export_bulk_txt_zip, export_dual_vault_zip,
 )
 from scanner import (
-    LIVE_CONSOLE,
-    SCAN_STATE,
-    sync_server_batch_list,
-    run_batch_force_scan,
-    run_daily_auto_scan_all,
-    console_log,
+    LIVE_CONSOLE, SCAN_STATE, sync_server_batch_list, run_batch_force_scan,
+    run_daily_auto_scan_all, recheck_single_subject, recheck_single_chapter,
+    recheck_single_lesson, console_log,
 )
 
 app = FastAPI(title="RWA Hybrid Pro v4 Control Center")
@@ -121,7 +87,6 @@ async def api_verify(user=Depends(require_auth)):
     return {"ok": True, "user": user}
 
 
-# ================= DASHBOARD =================
 @app.get("/api/dashboard")
 async def api_dashboard(server_slug: str = "ALL", user=Depends(require_auth)):
     t0 = time.monotonic()
@@ -129,17 +94,21 @@ async def api_dashboard(server_slug: str = "ALL", user=Depends(require_auth)):
     ping_ms = int((time.monotonic() - t0) * 1000)
     mem = psutil.virtual_memory()
     return {
-        "ok": True,
-        "ping_ms": ping_ms,
+        "ok": True, "ping_ms": ping_ms,
         "render": {"cpu_pct": psutil.cpu_percent(interval=0.05), "ram_pct": mem.percent},
-        "stats": stats,
-        "scan_state": SCAN_STATE,
-        "console": list(LIVE_CONSOLE)[-45:],
-        "recent_diffs": await get_recent_diffs(12),
+        "stats": stats, "scan_state": SCAN_STATE,
+        "console": list(LIVE_CONSOLE)[-45:], "recent_diffs": await get_recent_diffs(12),
     }
 
 
-# ================= MULTI-SERVER MANAGER =================
+@app.post("/api/vault/import-legacy")
+async def api_import_legacy(payload: dict = None, user=Depends(require_auth)):
+    slug = (payload or {}).get("server_slug", "rwa_main")
+    res = await import_legacy_mongo_data(slug)
+    console_log(f"📥 Legacy Import: P1={res['imported_part1']}, P2={res['imported_part2']} ({res['scanned_dbs']})")
+    return {"ok": True, "result": res}
+
+
 @app.get("/api/servers")
 async def api_servers(user=Depends(require_auth)):
     return {"ok": True, "servers": await list_servers()}
@@ -147,17 +116,13 @@ async def api_servers(user=Depends(require_auth)):
 
 @app.get("/api/servers/template")
 async def api_server_tpl():
-    return JSONResponse(
-        content=build_server_template_json(),
-        headers={"Content-Disposition": 'attachment; filename="server_config_template.json"'},
-    )
+    return JSONResponse(content=build_server_template_json(), headers={"Content-Disposition": 'attachment; filename="server_config_template.json"'})
 
 
 @app.post("/api/servers")
 async def api_save_server(payload: dict, user=Depends(require_superadmin)):
     try:
         saved = await upsert_server(normalize_uploaded_server_json(payload))
-        console_log(f"Server saved: {saved['name']} ({saved['slug']})")
         return {"ok": True, "server": saved}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -196,14 +161,12 @@ async def api_test_proxies(user=Depends(require_auth)):
     return {"ok": True, "proxies": await test_all_proxies()}
 
 
-# ================= COURSES & BULK FORCE SCAN =================
 @app.get("/api/courses")
 async def api_courses(server_slug: str = "rwa_main", only_scanned: bool = False, user=Depends(require_auth)):
     docs = await list_scanned_courses(server_slug, only_scanned=only_scanned)
     out = []
     for d in docs:
-        up_map = await get_uploaded_lesson_map(d["server_slug"], d["course_id"])
-        d["uploaded_classes"] = len(up_map)
+        d["uploaded_classes"] = len(await get_uploaded_lesson_map(d["server_slug"], d["course_id"]))
         out.append(d)
     return {"ok": True, "courses": out}
 
@@ -220,13 +183,13 @@ async def api_courses_bulk(payload: dict, user=Depends(require_auth)):
         if SCAN_STATE["running"]:
             raise HTTPException(status_code=409, detail="Scan already running")
         asyncio.create_task(run_batch_force_scan(slug, cids, bool(payload.get("force_refresh", False)), "force", 0, BOT_NOTIFY_FN))
-        return {"ok": True, "message": f"Subject-by-Subject Force Scan started ({len(cids)} courses)"}
+        return {"ok": True, "message": f"Real-Time Scan started ({len(cids)} courses)"}
 
     if action in ("mode_daily", "mode_one_time", "mode_off"):
         mode_val = action.replace("mode_", "")
         for cid in cids:
             await update_course_meta(slug, cid, {"scan_mode": mode_val})
-        return {"ok": True, "message": f"Set {len(cids)} courses to '{mode_val.upper()}' scan mode"}
+        return {"ok": True, "message": f"Updated {len(cids)} courses to '{mode_val.upper()}'"}
 
     if action == "mark_recorded":
         for cid in cids:
@@ -239,14 +202,12 @@ async def api_courses_bulk(payload: dict, user=Depends(require_auth)):
         return {"ok": True, "message": "Marked as Live"}
 
     if action == "set_priority":
-        prio = int(payload.get("priority", 3))
         for cid in cids:
-            await update_course_meta(slug, cid, {"priority": prio})
-        return {"ok": True, "message": f"Priority set to P{prio}"}
+            await update_course_meta(slug, cid, {"priority": int(payload.get("priority", 3))})
+        return {"ok": True, "message": "Priority updated"}
 
     if action == "queue_termux":
-        q = payload.get("quality", "best")
-        cf = payload.get("content_filter", "both")
+        q, cf = payload.get("quality", "best"), payload.get("content_filter", "both")
         jids = []
         for cid in cids:
             doc = await get_scanned_course(slug, cid)
@@ -271,7 +232,6 @@ async def api_bulk_txt(payload: dict, user=Depends(require_auth)):
     return FileResponse(zpath, filename=os.path.basename(zpath))
 
 
-# ================= COURSE MIRROR (COACHING APP VIEW + FORUM TOPIC MAPPING) =================
 @app.get("/api/mirror/{server_slug}/{course_id}")
 async def api_mirror(server_slug: str, course_id: str, user=Depends(require_auth)):
     doc = await get_scanned_course(server_slug, course_id)
@@ -280,12 +240,25 @@ async def api_mirror(server_slug: str, course_id: str, user=Depends(require_auth
     up_map = await get_uploaded_lesson_map(server_slug, course_id)
     st = await get_settings()
     workers = st.get("cf_worker_urls") or []
-    return {
-        "ok": True,
-        "course": doc,
-        "uploaded_map": up_map,
-        "cf_proxy": workers[0] if (st.get("use_cf_worker") and workers) else "",
-    }
+    return {"ok": True, "course": doc, "uploaded_map": up_map, "cf_proxy": workers[0] if (st.get("use_cf_worker") and workers) else ""}
+
+
+@app.post("/api/mirror/{server_slug}/{course_id}/edit/{level}")
+async def api_mirror_edit(server_slug: str, course_id: str, level: str, payload: dict, user=Depends(require_auth)):
+    return {"ok": True, "stats": await edit_mirror_node(server_slug, course_id, level, payload)}
+
+
+@app.post("/api/mirror/{server_slug}/{course_id}/recheck")
+async def api_mirror_recheck(server_slug: str, course_id: str, payload: dict, user=Depends(require_auth)):
+    level = payload.get("level")
+    if level == "subject":
+        return {"ok": True, "result": await recheck_single_subject(server_slug, course_id, str(payload["subject_id"]), bool(payload.get("force_refresh", True)))}
+    if level == "chapter":
+        return {"ok": True, "result": await recheck_single_chapter(server_slug, course_id, str(payload["subject_id"]), str(payload["chapter_id"]), bool(payload.get("force_refresh", True)))}
+    if level == "lesson":
+        res = await recheck_single_lesson(server_slug, course_id, str(payload["subject_id"]), str(payload["chapter_id"]), str(payload["lesson_id"]))
+        return {"ok": res.get("ok", False), "result": res}
+    raise HTTPException(status_code=400, detail="Unknown recheck level")
 
 
 @app.post("/api/mirror/{server_slug}/{course_id}/skip")
@@ -295,8 +268,7 @@ async def api_skip(server_slug: str, course_id: str, payload: dict, user=Depends
 
 @app.post("/api/mirror/{server_slug}/{course_id}/subject-topic")
 async def api_sub_topic(server_slug: str, course_id: str, payload: dict, user=Depends(require_auth)):
-    topics = await set_subject_topic_mapping(server_slug, course_id, str(payload.get("subject_id")), payload.get("topic_thread_id"))
-    return {"ok": True, "subject_topics": topics}
+    return {"ok": True, "subject_topics": await set_subject_topic_mapping(server_slug, course_id, str(payload.get("subject_id")), payload.get("topic_thread_id"))}
 
 
 @app.post("/api/mirror/{server_slug}/{course_id}/rules")
@@ -313,13 +285,15 @@ async def api_rules(server_slug: str, course_id: str, payload: dict, user=Depend
 @app.get("/api/export/{server_slug}/{course_id}/{fmt}")
 async def api_export(server_slug: str, course_id: str, fmt: str, user=Depends(require_auth)):
     doc = await get_scanned_course(server_slug, course_id)
-    if not doc or not doc.get("tree"):
+    if not doc or not (doc.get("tree") or doc.get("txt_tree")):
         raise HTTPException(status_code=404, detail="Course not scanned yet")
     fname = f"{server_slug}_{safe_filename(doc['title'])}_{course_id}"
     if fmt == "tree":
-        return PlainTextResponse(doc.get("txt_tree", ""), headers={"Content-Disposition": f'attachment; filename="{fname}_tree.txt"'})
+        txt = doc.get("txt_tree") or build_tree_and_flat_txt(doc["tree"], server_slug, doc.get("batch_status", "live"))[0]
+        return PlainTextResponse(txt, headers={"Content-Disposition": f'attachment; filename="{fname}_tree.txt"'})
     if fmt == "flat":
-        return PlainTextResponse(doc.get("txt_flat", ""), headers={"Content-Disposition": f'attachment; filename="{fname}_flat.txt"'})
+        txt = doc.get("txt_flat") or build_tree_and_flat_txt(doc["tree"], server_slug, doc.get("batch_status", "live"))[1]
+        return PlainTextResponse(txt, headers={"Content-Disposition": f'attachment; filename="{fname}_flat.txt"'})
     if fmt == "m3u":
         return PlainTextResponse(build_m3u_playlist(doc["tree"]), headers={"Content-Disposition": f'attachment; filename="{fname}.m3u"'})
     if fmt == "html":
@@ -338,7 +312,6 @@ async def api_audit(server_slug: str, course_id: str, user=Depends(require_auth)
     return {"ok": True, "audit": await audit_course_links(server_slug, doc["tree"])}
 
 
-# ================= DAILY, TERMUX, SETTINGS, VAULT, STAFF, ERRORS =================
 @app.post("/api/daily/run")
 async def api_daily_run(user=Depends(require_auth)):
     if SCAN_STATE["running"]:
@@ -420,7 +393,6 @@ async def api_clear_errs(user=Depends(require_superadmin)):
     return {"ok": True}
 
 
-# ================= DIRECT PORTAL PUBLIC READ API =================
 @app.get("/api/vault/{server_slug}/courses")
 async def portal_courses(server_slug: str):
     docs = await list_scanned_courses(server_slug, only_scanned=True)
